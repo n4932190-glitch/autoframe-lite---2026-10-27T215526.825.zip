@@ -27,15 +27,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 12266719
+          packages: platform-tools
 
-      - name: Install Android SDK packages
+      - name: Accept Android SDK licenses and install build SDK
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
@@ -45,13 +48,13 @@ jobs:
           echo "Top-level files:"
           ls -la
           echo "Project files:"
-          find . -maxdepth 4 \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'package.json' -o -name 'capacitor.config.*' -o -name 'AndroidManifest.xml' \) -print
+          find . -maxdepth 5 \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'package.json' -o -name 'capacitor.config.*' -o -name 'AndroidManifest.xml' \) -print
 
       - name: Build native Android project with Gradle
         if: ${{ hashFiles('**/gradlew') != '' }}
         run: |
-          chmod +x "$(find . -name gradlew -type f | head -n 1)"
           WRAPPER="$(find . -name gradlew -type f | head -n 1)"
+          chmod +x "$WRAPPER"
           cd "$(dirname "$WRAPPER")"
           ./gradlew assembleDebug --stacktrace
 
@@ -67,7 +70,7 @@ jobs:
       - name: Fail with project-specific guidance
         if: ${{ hashFiles('**/gradlew') == '' && !(hashFiles('package.json') != '' && hashFiles('capacitor.config.*') != '') }}
         run: |
-          echo "::error::This ZIP appears not to contain an Android Gradle/Capacitor project. A browser-based Google AI Studio app may need to be wrapped with Capacitor first; inspect the project files and add an Android shell."
+          echo "::error::No native Android Gradle or Capacitor project found. The uploaded source may be a web app and need an Android wrapper."
           exit 1
 
       - name: Upload APK
