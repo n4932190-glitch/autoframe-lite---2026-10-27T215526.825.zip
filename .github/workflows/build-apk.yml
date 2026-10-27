@@ -89,6 +89,19 @@ jobs:
           cat package.json
           npm install --legacy-peer-deps
 
+      - name: Inspect video export implementation
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          echo '--- package.json ---'
+          cat package.json
+          echo '--- export/save references ---'
+          grep -RInE 'MediaRecorder|toBlob|saveAs|download=|createObjectURL|video/mp4|video/webm|writeFile|Filesystem|MediaStore|exportVideo|saveVideo|downloadVideo' src app --exclude='*.test.*' || true
+          echo '--- App.tsx ---'
+          sed -n '1,280p' src/App.tsx
+          echo '--- videoRenderer.ts ---'
+          sed -n '1,320p' src/utils/videoRenderer.ts
+
       - name: Build web assets
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
