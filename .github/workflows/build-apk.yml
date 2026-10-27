@@ -89,6 +89,109 @@ jobs:
           cat package.json
           npm install --legacy-peer-deps
 
+      - name: Patch video saving for Android and add explicit Save Video button
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          npm install --legacy-peer-deps @capacitor/filesystem @capacitor/share @capacitor/core
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/App.tsx')
+          s = p.read_text()
+          old_import = "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';"
+          new_import = old_import + "\nimport { Capacitor } from '@capacitor/core';\nimport { Filesystem, Directory } from '@capacitor/filesystem';\nimport { Share } from '@capacitor/share';"
+          if old_import not in s:
+              raise SystemExit('Could not find React import in App.tsx')
+          s = s.replace(old_import, new_import, 1)
+          needle = "  const [errorMessage, setErrorMessage] = useState<string | null>(null);"
+          if needle not in s:
+              raise SystemExit('Could not find errorMessage state')
+          s = s.replace(needle, needle + "\n  const [saveMessage, setSaveMessage] = useState<string | null>(null);\n  const [isSavingVideo, setIsSavingVideo] = useState<boolean>(false);", 1)
+          handler_marker = '  // Video generation handler'
+          save_handler = '''
+          // Save the rendered video to device storage or trigger a browser download.
+          const handleSaveVideo = async () => {
+            if (!exportResult || isSavingVideo) return;
+            setIsSavingVideo(true);
+            setSaveMessage(null);
+            setErrorMessage(null);
+            try {
+              const ext = exportResult.blob.type.includes('webm') ? '.webm' : '.mp4';
+              const baseName = (exportResult.filename || 'AutoFrame-Lite-video').replace(/[\\\\/:*?"<>|]/g, '_').replace(/\\.(webm|mp4)$/i, '');
+              const safeName = `${baseName}${ext}`;
+              if (Capacitor.isNativePlatform()) {
+                const base64 = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onerror = () => reject(new Error('Video file could not be read.'));
+                  reader.onload = () => {
+                    const value = String(reader.result || '');
+                    const comma = value.indexOf(',');
+                    if (comma < 0) reject(new Error('Invalid video data.'));
+                    else resolve(value.slice(comma + 1));
+                  };
+                  reader.readAsDataURL(exportResult.blob);
+                });
+                const saved = await Filesystem.writeFile({
+                  path: `AutoFrameLite/${safeName}`,
+                  data: base64,
+                  directory: Directory.Documents,
+                  recursive: true,
+                });
+                setSaveMessage('Video saved to Documents/AutoFrameLite.');
+                try {
+                  await Share.share({ title: 'AutoFrame Lite video', text: 'Video saved to Documents/AutoFrameLite.', url: saved.uri, dialogTitle: 'Share saved video' });
+                } catch (shareError) { console.info('Share sheet dismissed or unavailable:', shareError); }
+              } else {
+                const url = URL.createObjectURL(exportResult.blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = safeName;
+                a.style.display = 'none';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+                setSaveMessage('Download started. Check your Downloads folder.');
+              }
+            } catch (err: any) {
+              console.error('Save video failed:', err);
+              setErrorMessage(`Could not save video: ${err?.message || 'Unknown error'}`);
+            } finally {
+              setIsSavingVideo(false);
+            }
+          };
+          '''
+          if handler_marker not in s:
+              raise SystemExit('Could not find video generation handler marker')
+          if 'const handleSaveVideo = async () =>' not in s:
+              s = s.replace(handler_marker, save_handler + '\n' + handler_marker, 1)
+          anchor_needle = 'download={exportResult.filename}'
+          idx = s.find(anchor_needle)
+          if idx < 0:
+              raise SystemExit('Could not find existing video download link')
+          start = s.rfind('<a', 0, idx)
+          end = s.find('</a>', idx)
+          if start < 0 or end < 0:
+              raise SystemExit('Could not locate complete video download link')
+          end += len('</a>')
+          existing = s[start:end]
+          button = '''
+                  <button
+                    type="button"
+                    onClick={handleSaveVideo}
+                    disabled={isSavingVideo}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-60"
+                  >
+                    <Download size={18} />
+                    {isSavingVideo ? 'Saving video…' : 'Save Video to Device'}
+                  </button>
+                  {saveMessage && <p role="status" className="mt-2 text-sm text-emerald-300">{saveMessage}</p>}
+          '''
+          s = s[:start] + existing + '\n' + button + s[end:]
+          p.write_text(s)
+          print('Added explicit Save Video button and Capacitor device-saving flow.')
+          PY
+
       - name: Inspect video export implementation
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
