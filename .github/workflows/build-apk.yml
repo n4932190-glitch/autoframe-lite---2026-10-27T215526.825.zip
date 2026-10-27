@@ -5,16 +5,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-apk.yml'
-      - '**/*.gradle'
-      - '**/*.gradle.kts'
-      - '**/gradlew'
-      - '**/settings.gradle'
-      - '**/settings.gradle.kts'
-      - '**/AndroidManifest.xml'
-      - '**/package.json'
-      - '**/capacitor.config.*'
-      - '**/app.json'
-      - '**/app.config.*'
+      - 'autoframe-lite - 2026-10-27T215526.825.zip'
 
 permissions:
   contents: read
@@ -23,8 +14,28 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python and unzip project archive
+        run: |
+          python3 - <<'PY'
+          import zipfile, os, sys
+          archive = "autoframe-lite - 2026-10-27T215526.825.zip"
+          if not os.path.isfile(archive):
+              print("Archive missing:", archive)
+              sys.exit(1)
+          with zipfile.ZipFile(archive) as z:
+              z.extractall("source")
+          print("Extracted files:")
+          for root, dirs, files in os.walk("source"):
+              depth = root.count(os.sep)
+              if depth > 4:
+                  dirs[:] = []
+                  continue
+              for name in files:
+                  print(os.path.join(root, name))
+          PY
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -38,45 +49,93 @@ jobs:
           cmdline-tools-version: 12266719
           packages: platform-tools
 
-      - name: Accept Android SDK licenses and install build SDK
+      - name: Install SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Inspect project layout
+      - name: Locate project
+        id: project
+        shell: bash
         run: |
-          echo "Top-level files:"
-          ls -la
-          echo "Project files:"
-          find . -maxdepth 5 \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'package.json' -o -name 'capacitor.config.*' -o -name 'AndroidManifest.xml' \) -print
+          echo "Top-level extracted contents:"
+          find source -maxdepth 3 -type f | head -200
+          if find source -type f -name gradlew | grep -q .; then
+            WRAPPER="$(find source -type f -name gradlew | head -n 1)"
+            echo "kind=gradle" >> "$GITHUB_OUTPUT"
+            echo "directory=$(dirname "$WRAPPER")" >> "$GITHUB_OUTPUT"
+          elif find source -type f -name capacitor.config.ts -o -name capacitor.config.json -o -name capacitor.config.js | grep -q .; then
+            echo "kind=capacitor" >> "$GITHUB_OUTPUT"
+            echo "directory=$(dirname "$(find source -type f \( -name capacitor.config.ts -o -name capacitor.config.json -o -name capacitor.config.js \) | head -n 1)")" >> "$GITHUB_OUTPUT"
+          elif find source -type f -name package.json | grep -q .; then
+            echo "kind=web" >> "$GITHUB_OUTPUT"
+            echo "directory=$(dirname "$(find source -type f -name package.json | head -n 1)")" >> "$GITHUB_OUTPUT"
+          else
+            echo "kind=unknown" >> "$GITHUB_OUTPUT"
+            echo "directory=source" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Build native Android project with Gradle
-        if: ${{ hashFiles('**/gradlew') != '' }}
+      - name: Build existing Gradle Android project
+        if: steps.project.outputs.kind == 'gradle'
         run: |
-          WRAPPER="$(find . -name gradlew -type f | head -n 1)"
-          chmod +x "$WRAPPER"
-          cd "$(dirname "$WRAPPER")"
+          cd "${{ steps.project.outputs.directory }}"
+          chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Build Capacitor Android project
-        if: ${{ hashFiles('**/gradlew') == '' && hashFiles('package.json') != '' && hashFiles('capacitor.config.*') != '' }}
+      - name: Set up web project dependencies
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
         run: |
+          cat package.json
           npm install
+
+      - name: Build web assets
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: npm run build --if-present
+
+      - name: Add Capacitor Android wrapper
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          npm install @capacitor/core @capacitor/android
+          npm install --save-dev @capacitor/cli
+          if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.js ]; then
+            npx cap init "AutoFrame Lite" "com.autoframelite.app" --web-dir=dist
+          fi
           npx cap add android
+          npx cap sync android
+
+      - name: Build Capacitor APK
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Fail with project-specific guidance
-        if: ${{ hashFiles('**/gradlew') == '' && !(hashFiles('package.json') != '' && hashFiles('capacitor.config.*') != '') }}
+      - name: Build existing Capacitor Android project
+        if: steps.project.outputs.kind == 'capacitor'
+        working-directory: ${{ steps.project.outputs.directory }}
         run: |
-          echo "::error::No native Android Gradle or Capacitor project found. The uploaded source may be a web app and need an Android wrapper."
+          npm install
+          npm run build --if-present
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Report unsupported archive layout
+        if: steps.project.outputs.kind == 'unknown'
+        run: |
+          echo "::error::Could not identify a Gradle, Capacitor, or npm app in the uploaded ZIP. See the extracted file listing in the logs."
           exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AutoFrame-Lite-debug-APK
-          path: '**/build/outputs/apk/debug/*.apk'
+          path: |
+            source/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
