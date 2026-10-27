@@ -87,7 +87,7 @@ jobs:
         working-directory: ${{ steps.project.outputs.directory }}
         run: |
           cat package.json
-          npm install
+          npm install --legacy-peer-deps
 
       - name: Build web assets
         if: steps.project.outputs.kind == 'web'
@@ -98,8 +98,8 @@ jobs:
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
         run: |
-          npm install @capacitor/core @capacitor/android
-          npm install --save-dev @capacitor/cli
+          npm install --legacy-peer-deps @capacitor/core @capacitor/android
+          npm install --legacy-peer-deps --save-dev @capacitor/cli
           if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.js ]; then
             npx cap init "AutoFrame Lite" "com.autoframelite.app" --web-dir=dist
           fi
