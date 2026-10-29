@@ -93,13 +93,13 @@ jobs:
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
         run: |
-          npm install --legacy-peer-deps @capacitor/filesystem @capacitor/share @capacitor/core
+          npm install --legacy-peer-deps @capacitor/filesystem @capacitor/core
           python3 - <<'PY'
           from pathlib import Path
           p = Path('src/App.tsx')
           s = p.read_text()
           old_import = "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';"
-          new_import = old_import + "\nimport { Capacitor } from '@capacitor/core';\nimport { Filesystem, Directory } from '@capacitor/filesystem';\nimport { Share } from '@capacitor/share';"
+          new_import = old_import + "\nimport { Capacitor } from '@capacitor/core';\nimport { Filesystem, Directory } from '@capacitor/filesystem';"
           if old_import not in s:
               raise SystemExit('Could not find React import in App.tsx')
           s = s.replace(old_import, new_import, 1)
@@ -160,11 +160,9 @@ jobs:
                   try { await Filesystem.deleteFile({ path: filePath, directory: Directory.Documents }); } catch {}
                   throw writeError;
                 }
-                const saved = await Filesystem.getUri({ path: filePath, directory: Directory.Documents });
-                setSaveMessage('Video saved to Documents/AutoFrameLite.');
-                try {
-                  await Share.share({ title: 'AutoFrame Lite video', text: 'Video saved to Documents/AutoFrameLite.', url: saved.uri, dialogTitle: 'Share saved video' });
-                } catch (shareError) { console.info('Share sheet dismissed or unavailable:', shareError); }
+                // Confirm the finished file is accessible. Do not open a share sheet; saving is automatic.
+                await Filesystem.getUri({ path: filePath, directory: Directory.Documents });
+                setSaveMessage('Video saved automatically to Documents/AutoFrameLite.');
               } else {
                 const url = URL.createObjectURL(exportResult.blob);
                 const a = document.createElement('a');
@@ -178,12 +176,26 @@ jobs:
                 setSaveMessage('Download started. Check your Downloads folder.');
               }
             } catch (err: any) {
-              console.error('Save video failed:', err);
-              setErrorMessage(`Could not save video: ${err?.message || 'Unknown error'}`);
+              console.error('Automatic video save failed:', err);
+              const detail = err?.message || 'Unknown error';
+              setSaveMessage(`Automatic save failed: ${detail}`);
+              setErrorMessage(`Could not save video: ${detail}`);
             } finally {
               setIsSavingVideo(false);
             }
           };
+
+          // Automatically save each newly generated export. The ref prevents duplicate writes
+          // on progress updates, while keeping the current handler available to the effect.
+          const lastAutoSavedBlobRef = useRef<Blob | null>(null);
+          const autoSaveHandlerRef = useRef<(() => Promise<void>) | null>(null);
+          autoSaveHandlerRef.current = handleSaveVideo;
+          useEffect(() => {
+            const blob = exportResult?.blob;
+            if (!blob || lastAutoSavedBlobRef.current === blob) return;
+            lastAutoSavedBlobRef.current = blob;
+            void autoSaveHandlerRef.current?.();
+          }, [exportResult]);
           '''
           if handler_marker not in s:
               raise SystemExit('Could not find video generation handler marker')
@@ -200,16 +212,25 @@ jobs:
           end += len('</a>')
           existing = s[start:end]
           button = '''
-                  <button
-                    type="button"
-                    onClick={handleSaveVideo}
-                    disabled={isSavingVideo}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-emerald-400 disabled:cursor-wait disabled:opacity-60"
-                  >
-                    <Download size={18} />
-                    {isSavingVideo ? 'Saving video…' : 'Save Video to Device'}
-                  </button>
-                  {saveMessage && <p role="status" className="mt-2 text-sm text-emerald-300">{saveMessage}</p>}
+                  {saveMessage && (
+                    <p
+                      role="status"
+                      className={`mt-2 text-sm ${saveMessage.startsWith('Automatic save failed:') ? 'text-rose-300' : 'text-emerald-300'}`}
+                    >
+                      {saveMessage}
+                    </p>
+                  )}
+                  {saveMessage?.startsWith('Automatic save failed:') && (
+                    <button
+                      type="button"
+                      onClick={handleSaveVideo}
+                      disabled={isSavingVideo}
+                      className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-rose-500 disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <Download size={18} />
+                      {isSavingVideo ? 'Saving video…' : 'Retry Save to Device'}
+                    </button>
+                  )}
           '''
           s = s[:start] + existing + '\n' + button + s[end:]
           p.write_text(s)
@@ -393,7 +414,11 @@ jobs:
           app_source = app_path.read_text()
           if 'videoBlob.slice(offset, end).arrayBuffer()' not in app_source or 'Filesystem.appendFile({' not in app_source:
               raise SystemExit('Chunked native Save Video handler was not installed.')
-          print('Validated memory protections and chunked native video saving:', ', '.join(required))
+          if 'lastAutoSavedBlobRef.current === blob' not in app_source or 'void autoSaveHandlerRef.current?.();' not in app_source:
+              raise SystemExit('Automatic save trigger was not installed.')
+          if 'Retry Save to Device' not in app_source:
+              raise SystemExit('Save-failure recovery button was not installed.')
+          print('Validated memory protections, automatic device saving, and retry recovery:', ', '.join(required))
           PY
 
       - name: Inspect video export implementation
