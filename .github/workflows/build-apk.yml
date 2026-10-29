@@ -203,7 +203,7 @@ jobs:
           echo '--- App.tsx ---'
           sed -n '1,280p' src/App.tsx
           echo '--- videoRenderer.ts ---'
-          sed -n '1,320p' src/utils/videoRenderer.ts
+          sed -n '1,950p' src/utils/videoRenderer.ts
 
       - name: Build web assets
         if: steps.project.outputs.kind == 'web'
