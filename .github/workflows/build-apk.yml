@@ -192,10 +192,10 @@ jobs:
           autoSaveHandlerRef.current = handleSaveVideo;
           useEffect(() => {
             const blob = exportResult?.blob;
-            if (!blob || lastAutoSavedBlobRef.current === blob) return;
+            if (!blob || isSavingVideo || lastAutoSavedBlobRef.current === blob) return;
             lastAutoSavedBlobRef.current = blob;
             void autoSaveHandlerRef.current?.();
-          }, [exportResult]);
+          }, [exportResult, isSavingVideo]);
           '''
           if handler_marker not in s:
               raise SystemExit('Could not find video generation handler marker')
