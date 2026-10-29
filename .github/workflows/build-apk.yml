@@ -340,6 +340,32 @@ jobs:
           print('Patched renderer: lazy image decode, bounded encoder queues, and lower MP4 finalization memory.')
           PY
 
+      - name: Validate long-project export memory fixes
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path('src/utils/videoRenderer.ts')
+          if not path.is_file():
+              raise SystemExit('Video renderer file is missing after export patch.')
+
+          source = path.read_text()
+          required = {
+              'lazy image decode': 'currentImage = await loadImage(imageData.url);',
+              'bounded video encoder queue': 'videoEncoder.encodeQueueSize > 4',
+              'bounded audio encoder queue': 'audioEncoder.encodeQueueSize > 8',
+              'MP4 fast-start extra-copy disabled': 'fastStart: false,',
+          }
+          missing = [label for label, needle in required.items() if needle not in source]
+          if missing:
+              print('Export patch validation failed:', ', '.join(missing))
+              sys.exit(1)
+          print('Validated memory protections:', ', '.join(required))
+          PY
+
       - name: Inspect video export implementation
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
