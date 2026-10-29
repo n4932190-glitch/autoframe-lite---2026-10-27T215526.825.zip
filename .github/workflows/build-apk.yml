@@ -99,7 +99,7 @@ jobs:
           p = Path('src/App.tsx')
           s = p.read_text()
           old_import = "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';"
-          new_import = old_import + "\nimport { Capacitor } from '@capacitor/core';\nimport { Filesystem, Directory } from '@capacitor/filesystem';"
+          new_import = old_import + "\nimport { Capacitor } from '@capacitor/core';\nimport { Filesystem, Directory, Encoding } from '@capacitor/filesystem';"
           if old_import not in s:
               raise SystemExit('Could not find React import in App.tsx')
           s = s.replace(old_import, new_import, 1)
@@ -144,6 +144,7 @@ jobs:
                         path: filePath,
                         data: chunkBase64,
                         directory: Directory.Documents,
+                        encoding: Encoding.BASE64,
                         recursive: true,
                       });
                     } else {
@@ -151,6 +152,7 @@ jobs:
                         path: filePath,
                         data: chunkBase64,
                         directory: Directory.Documents,
+                        encoding: Encoding.BASE64,
                       });
                     }
                     offset = end;
@@ -414,6 +416,8 @@ jobs:
           app_source = app_path.read_text()
           if 'videoBlob.slice(offset, end).arrayBuffer()' not in app_source or 'Filesystem.appendFile({' not in app_source:
               raise SystemExit('Chunked native Save Video handler was not installed.')
+          if 'encoding: Encoding.BASE64' not in app_source:
+              raise SystemExit('Base64-to-binary decoding is not configured for native video writes.')
           if 'lastAutoSavedBlobRef.current === blob' not in app_source or 'void autoSaveHandlerRef.current?.();' not in app_source:
               raise SystemExit('Automatic save trigger was not installed.')
           if 'Retry Save to Device' not in app_source:
