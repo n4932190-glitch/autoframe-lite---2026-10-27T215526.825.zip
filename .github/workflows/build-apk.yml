@@ -119,24 +119,48 @@ jobs:
               const ext = exportResult.blob.type.includes('webm') ? '.webm' : '.mp4';
               const baseName = (exportResult.filename || 'AutoFrame-Lite-video').replace(/[\\\\/:*?"<>|]/g, '_').replace(/\\.(webm|mp4)$/i, '');
               const safeName = `${baseName}${ext}`;
+              const videoBlob = exportResult.blob;
+              if (!(videoBlob instanceof Blob) || videoBlob.size <= 0) {
+                throw new Error('The exported video is empty or unavailable. Generate the video again.');
+              }
               if (Capacitor.isNativePlatform()) {
-                const base64 = await new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onerror = () => reject(new Error('Video file could not be read.'));
-                  reader.onload = () => {
-                    const value = String(reader.result || '');
-                    const comma = value.indexOf(',');
-                    if (comma < 0) reject(new Error('Invalid video data.'));
-                    else resolve(value.slice(comma + 1));
-                  };
-                  reader.readAsDataURL(exportResult.blob);
-                });
-                const saved = await Filesystem.writeFile({
-                  path: `AutoFrameLite/${safeName}`,
-                  data: base64,
-                  directory: Directory.Documents,
-                  recursive: true,
-                });
+                // Save in bounded chunks so long 1080p exports do not need one huge base64 string.
+                // Each chunk is base64-decoded by the native Filesystem plugin before it is written.
+                const filePath = `AutoFrameLite/${safeName}`;
+                const chunkSize = 768 * 1024; // divisible by 3; keeps each temporary buffer modest
+                let offset = 0;
+                try {
+                  while (offset < videoBlob.size) {
+                    const end = Math.min(offset + chunkSize, videoBlob.size);
+                    const bytes = new Uint8Array(await videoBlob.slice(offset, end).arrayBuffer());
+                    if (bytes.length === 0) throw new Error('Could not read the next video-data chunk.');
+                    let binary = '';
+                    for (let i = 0; i < bytes.length; i += 0x8000) {
+                      binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+                    }
+                    const chunkBase64 = btoa(binary);
+                    if (offset === 0) {
+                      await Filesystem.writeFile({
+                        path: filePath,
+                        data: chunkBase64,
+                        directory: Directory.Documents,
+                        recursive: true,
+                      });
+                    } else {
+                      await Filesystem.appendFile({
+                        path: filePath,
+                        data: chunkBase64,
+                        directory: Directory.Documents,
+                      });
+                    }
+                    offset = end;
+                    setSaveMessage(`Saving video to device… ${Math.round((offset / videoBlob.size) * 100)}%`);
+                  }
+                } catch (writeError) {
+                  try { await Filesystem.deleteFile({ path: filePath, directory: Directory.Documents }); } catch {}
+                  throw writeError;
+                }
+                const saved = await Filesystem.getUri({ path: filePath, directory: Directory.Documents });
                 setSaveMessage('Video saved to Documents/AutoFrameLite.');
                 try {
                   await Share.share({ title: 'AutoFrame Lite video', text: 'Video saved to Documents/AutoFrameLite.', url: saved.uri, dialogTitle: 'Share saved video' });
@@ -363,7 +387,13 @@ jobs:
           if missing:
               print('Export patch validation failed:', ', '.join(missing))
               sys.exit(1)
-          print('Validated memory protections:', ', '.join(required))
+          app_path = Path('src/App.tsx')
+          if not app_path.is_file():
+              raise SystemExit('App component is missing after save-handler patch.')
+          app_source = app_path.read_text()
+          if 'videoBlob.slice(offset, end).arrayBuffer()' not in app_source or 'Filesystem.appendFile({' not in app_source:
+              raise SystemExit('Chunked native Save Video handler was not installed.')
+          print('Validated memory protections and chunked native video saving:', ', '.join(required))
           PY
 
       - name: Inspect video export implementation
