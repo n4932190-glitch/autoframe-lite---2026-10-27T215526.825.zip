@@ -192,6 +192,154 @@ jobs:
           print('Added explicit Save Video button and Capacitor device-saving flow.')
           PY
 
+      - name: Improve long-project export memory usage
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path('src/utils/videoRenderer.ts')
+          source = path.read_text()
+
+          def replace_once(old, new, label):
+              global source
+              count = source.count(old)
+              if count != 1:
+                  raise SystemExit(f'{label}: expected one match, found {count}')
+              source = source.replace(old, new, 1)
+
+          # Do not preload every full-resolution image. Load only the active image while rendering.
+          replace_once(
+              "const loadedImages = await preloadSegmentImages(segments, images);",
+              "// Images are decoded lazily, one active image at a time, to limit decoded-image memory.",
+              "lazy image loading entry point"
+          )
+
+          count = source.count("loadedImages: Map<string, HTMLImageElement>,")
+          if count != 2:
+              raise SystemExit(f'Expected two renderer image-map parameters, found {count}')
+          source = source.replace("loadedImages: Map<string, HTMLImageElement>,", "images: ImportedImage[],", 2)
+
+          call_pattern = re.compile(
+              r"(return await renderWith(?:WebCodecs|MediaRecorder)\(\s*canvas,\s*ctx,\s*segments,\s*)loadedImages,"
+          )
+          source, call_count = call_pattern.subn(r"\1images,", source)
+          if call_count != 2:
+              raise SystemExit(f'Expected two renderer calls to switch to lazy images, found {call_count}')
+
+          web_loop_pattern = re.compile(
+              r"(?m)^([ \t]*)const frameMicros = Math\.round\(1_000_000 / fps\);\n"
+              r"\1const yieldInterval = videoWidth >= 1920 \|\| fps >= 60 \? 4 : 8;\n\n"
+              r"\1for \(let frameIdx = 0; frameIdx < totalFrames; frameIdx\+\+\) \{"
+          )
+          def add_web_cache(match):
+              i = match.group(1)
+              return (
+                  f"{i}const frameMicros = Math.round(1_000_000 / fps);\n"
+                  f"{i}const yieldInterval = videoWidth >= 1920 || fps >= 60 ? 4 : 8;\n"
+                  f"{i}let currentImageId: string | null = null;\n"
+                  f"{i}let currentImage: HTMLImageElement | null = null;\n\n"
+                  f"{i}for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {{"
+              )
+          source, web_loop_count = web_loop_pattern.subn(add_web_cache, source, count=1)
+          if web_loop_count != 1:
+              raise SystemExit(f'Could not add WebCodecs image cache ({web_loop_count})')
+
+          recorder_loop_pattern = re.compile(
+              r"(?m)^([ \t]*)const frameIntervalMs = 1000 / fps;\n"
+              r"\1const yieldInterval = videoWidth >= 1920 \|\| fps >= 60 \? 4 : 8;\n\n"
+              r"\1try \{\n"
+              r"\1  for \(let frameIdx = 0; frameIdx < totalFrames; frameIdx\+\+\) \{"
+          )
+          def add_recorder_cache(match):
+              i = match.group(1)
+              return (
+                  f"{i}const frameIntervalMs = 1000 / fps;\n"
+                  f"{i}const yieldInterval = videoWidth >= 1920 || fps >= 60 ? 4 : 8;\n"
+                  f"{i}let currentImageId: string | null = null;\n"
+                  f"{i}let currentImage: HTMLImageElement | null = null;\n\n"
+                  f"{i}try {{\n"
+                  f"{i}  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {{"
+              )
+          source, recorder_loop_count = recorder_loop_pattern.subn(add_recorder_cache, source, count=1)
+          if recorder_loop_count != 1:
+              raise SystemExit(f'Could not add MediaRecorder image cache ({recorder_loop_count})')
+
+          lazy_image_lines = [
+              "if (activeSeg.matchedImageId !== currentImageId) {",
+              "  if (currentImage) {",
+              "    currentImage.onload = null;",
+              "    currentImage.onerror = null;",
+              "    currentImage.removeAttribute('src');",
+              "  }",
+              "  currentImage = null;",
+              "  currentImageId = activeSeg.matchedImageId;",
+              "  const imageData = images.find((item) => item.id === currentImageId);",
+              "  if (imageData) {",
+              "    onProgress?.({",
+              "      currentSec: tSec,",
+              "      totalSec: totalDurationSec,",
+              "      percentage: Math.round(5 + (frameIdx / totalFrames) * 85),",
+              "      currentFrame: frameIdx,",
+              "      totalFrames,",
+              "      status: 'Loading image ' + imageData.name + '...',",
+              "    });",
+              "    try {",
+              "      currentImage = await loadImage(imageData.url);",
+              "    } catch {",
+              "      currentImageId = null;",
+              "      throw new Error('Unable to load image \"' + imageData.name + '\". Please ensure it is a valid image.');",
+              "    }",
+              "  }",
+              "}",
+              "img = currentImage;"
+          ]
+          lazy_image_block_pattern = re.compile(
+              r"(?m)^([ \t]*)img = loadedImages\.get\(activeSeg\.matchedImageId\) \|\| null;$"
+          )
+          def lazy_image_replacement(match):
+              indent = match.group(1)
+              return "\n".join((indent + line) if line else "" for line in lazy_image_lines)
+          source, lazy_count = lazy_image_block_pattern.subn(lazy_image_replacement, source)
+          if lazy_count != 2:
+              raise SystemExit(f'Expected two image lookups to replace, found {lazy_count}')
+
+          # Bound pending frame encodes so slow mobile encoders cannot accumulate an unbounded queue.
+          frame_marker = "const frame = new VideoFrame(canvas, {"
+          frame_code = """while (videoEncoder.encodeQueueSize > 4 && !encoderError && !abortSignal?.aborted) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 4));
+          }
+          if (abortSignal?.aborted || encoderError) {
+            if (videoEncoder.state !== 'closed') { try { videoEncoder.close(); } catch {} }
+            if (audioEncoder && audioEncoder.state !== 'closed') { try { audioEncoder.close(); } catch {} }
+            throw encoderError || new Error('Export was cancelled by user.');
+          }
+
+          const frame = new VideoFrame(canvas, {"""
+          replace_once(frame_marker, frame_code, "video encoder backpressure")
+
+          audio_marker = "const currentFrames = Math.min(chunkSize, maxSamplesToEncode - offset);"
+          audio_code = """while (audioEncoder.encodeQueueSize > 8 && !encoderError && !abortSignal?.aborted) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 4));
+          }
+          if (abortSignal?.aborted || encoderError) {
+            if (videoEncoder.state !== 'closed') { try { videoEncoder.close(); } catch {} }
+            if (audioEncoder.state !== 'closed') { try { audioEncoder.close(); } catch {} }
+            throw encoderError || new Error('Export was cancelled by user.');
+          }
+
+          const currentFrames = Math.min(chunkSize, maxSamplesToEncode - offset);"""
+          replace_once(audio_marker, audio_code, "audio encoder backpressure")
+
+          # Avoid the muxer's extra in-memory fast-start reordering copy.
+          replace_once("fastStart: 'in-memory',", "fastStart: false,", "MP4 muxer memory setting")
+
+          path.write_text(source)
+          print('Patched renderer: lazy image decode, bounded encoder queues, and lower MP4 finalization memory.')
+          PY
+
       - name: Inspect video export implementation
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
