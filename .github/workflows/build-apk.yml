@@ -395,6 +395,28 @@ jobs:
           gunzip -c /tmp/add-five-editor-features.py.gz > /tmp/add-five-editor-features.py
           python3 /tmp/add-five-editor-features.py
 
+      - name: Fix audio encoder finalization scope
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path('src/utils/videoRenderer.ts')
+          source = path.read_text()
+          source, count = re.subn(
+              r'(?m)^  }\\n(?=    await audioEncoder\\.flush\\(\\);)',
+              '',
+              source,
+              count=1
+          )
+          if count != 1:
+              raise SystemExit(f'Expected one misplaced audioEncoder block brace, found {count}')
+          path.write_text(source)
+          print('Kept audioEncoder.flush() and close() inside the audioEncoder guard.')
+          PY
+
       - name: Validate long-project export memory fixes
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
