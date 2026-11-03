@@ -2,6 +2,7 @@ name: Build AutoFrame Lite APK
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
     paths:
       - '.github/workflows/build-apk.yml'
