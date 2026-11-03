@@ -37,6 +37,17 @@ jobs:
                   print(os.path.join(root, name))
           PY
 
+      - name: Package extracted source snapshot for feature work
+        run: |
+          cd source
+          zip -qr ../autoframe-source-snapshot.zip .
+      - name: Upload extracted source snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoFrame-source-snapshot
+          path: autoframe-source-snapshot.zip
+          retention-days: 3
+
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
