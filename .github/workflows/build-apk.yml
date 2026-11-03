@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-apk.yml'
+      - '.github/scripts/remove-multitrack-timeline.py'
       - 'autoframe-lite - 2026-10-27T215526.825.zip'
 
 permissions:
@@ -386,6 +387,36 @@ jobs:
 
           path.write_text(source)
           print('Patched renderer: lazy image decode, bounded encoder queues, and lower MP4 finalization memory.')
+          PY
+
+      - name: Apply the five agreed editor features
+        if: steps.project.outputs.kind == 'web'
+        run: |
+          base64 -d .github/scripts/add-five-editor-features.py.gz.b64 > /tmp/add-five-editor-features.py.gz
+          gunzip -c /tmp/add-five-editor-features.py.gz > /tmp/add-five-editor-features.py
+          python3 /tmp/add-five-editor-features.py
+
+      - name: Remove multi-track timeline and preserve the other four features
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: python3 ../.github/scripts/remove-multitrack-timeline.py
+
+      - name: Fix audio encoder finalization scope
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path('src/utils/videoRenderer.ts')
+          source = path.read_text()
+          old = "  }\n    await audioEncoder.flush();"
+          if source.count(old) != 1:
+              raise SystemExit(f'Expected one misplaced audioEncoder block brace, found {source.count(old)}')
+          source = source.replace(old, "    await audioEncoder.flush();", 1)
+          path.write_text(source)
+          print('Kept audioEncoder.flush() and close() inside the audioEncoder guard.')
           PY
 
       - name: Validate long-project export memory fixes
