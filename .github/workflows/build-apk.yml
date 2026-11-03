@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-apk.yml'
+      - '.github/scripts/remove-multitrack-timeline.py'
       - 'autoframe-lite - 2026-10-27T215526.825.zip'
 
 permissions:
