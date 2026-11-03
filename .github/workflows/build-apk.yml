@@ -398,7 +398,7 @@ jobs:
       - name: Remove multi-track timeline and preserve the other four features
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
-        run: python3 ../../.github/scripts/remove-multitrack-timeline.py
+        run: python3 ../.github/scripts/remove-multitrack-timeline.py
 
       - name: Fix audio encoder finalization scope
         if: steps.project.outputs.kind == 'web'
