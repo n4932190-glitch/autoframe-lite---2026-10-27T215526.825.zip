@@ -405,14 +405,10 @@ jobs:
 
           path = Path('src/utils/videoRenderer.ts')
           source = path.read_text()
-          source, count = re.subn(
-              r'(?m)^  }\\n(?=    await audioEncoder\\.flush\\(\\);)',
-              '',
-              source,
-              count=1
-          )
-          if count != 1:
-              raise SystemExit(f'Expected one misplaced audioEncoder block brace, found {count}')
+          old = "  }\n    await audioEncoder.flush();"
+          if source.count(old) != 1:
+              raise SystemExit(f'Expected one misplaced audioEncoder block brace, found {source.count(old)}')
+          source = source.replace(old, "    await audioEncoder.flush();", 1)
           path.write_text(source)
           print('Kept audioEncoder.flush() and close() inside the audioEncoder guard.')
           PY
