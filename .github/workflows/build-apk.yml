@@ -38,17 +38,6 @@ jobs:
                   print(os.path.join(root, name))
           PY
 
-      - name: Package extracted source snapshot for feature work
-        run: |
-          cd source
-          zip -qr ../autoframe-source-snapshot.zip .
-      - name: Upload extracted source snapshot
-        uses: actions/upload-artifact@v4
-        with:
-          name: AutoFrame-source-snapshot
-          path: autoframe-source-snapshot.zip
-          retention-days: 3
-
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
@@ -398,6 +387,13 @@ jobs:
           path.write_text(source)
           print('Patched renderer: lazy image decode, bounded encoder queues, and lower MP4 finalization memory.')
           PY
+
+      - name: Apply the five agreed editor features
+        if: steps.project.outputs.kind == 'web'
+        run: |
+          base64 -d .github/scripts/add-five-editor-features.py.gz.b64 > /tmp/add-five-editor-features.py.gz
+          gunzip -c /tmp/add-five-editor-features.py.gz > /tmp/add-five-editor-features.py
+          python3 /tmp/add-five-editor-features.py
 
       - name: Validate long-project export memory fixes
         if: steps.project.outputs.kind == 'web'
