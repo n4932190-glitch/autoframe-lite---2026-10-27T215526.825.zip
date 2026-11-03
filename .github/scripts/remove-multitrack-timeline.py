@@ -24,8 +24,7 @@ if min(heading_at, tracks_at, controls_at) < 0 or not (start < heading_at < trac
 
 # Keep Smart Motion Selection (including Vertical Scroll) and Transition Presets.
 # Remove only the section heading and the passive Images / Voiceover / Music track display.
-source = source[:start] + "        {/* EDITOR CONTROLS */}\n" + source[controls_at:]
-source = source.replace(section_open, '<section className="bg-slate-900/70 border border-slate-800/80 rounded-2xl p-5 shadow-sm space-y-4">', 1)
+source = source[:start] + '        {/* EDITOR CONTROLS */}\n        <section className="bg-slate-900/70 border border-slate-800/80 rounded-2xl p-5 shadow-sm space-y-4">\n' + source[controls_at:]
 
 required = (
     "Smart Motion Selection",
