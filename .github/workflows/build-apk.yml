@@ -460,7 +460,7 @@ jobs:
           echo '--- export/save references ---'
           grep -RInE 'MediaRecorder|toBlob|saveAs|download=|createObjectURL|video/mp4|video/webm|writeFile|Filesystem|MediaStore|exportVideo|saveVideo|downloadVideo' src app --exclude='*.test.*' || true
           echo '--- App.tsx ---'
-          sed -n '1,280p' src/App.tsx
+          sed -n '1,1600p' src/App.tsx
           echo '--- videoRenderer.ts ---'
           sed -n '1,950p' src/utils/videoRenderer.ts
 
