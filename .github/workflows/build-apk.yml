@@ -458,7 +458,7 @@ jobs:
             { id: 'clip-long', name: 'long.mp4', url: '', index: 2, typeIndex: 2, mediaType: 'video', durationSec: 2, width: 1920, height: 1080 },
           ];
           const result = parseTimestampScript(
-            '00:00:00 - 00:00:01 | Video 1\\n00:00:01 - 00:00:04 | Video 2',
+            ['00:00:00 - 00:00:01 | Video 1', '00:00:01 - 00:00:04 | Video 2'].join(String.fromCharCode(10)),
             media
           );
           assert.equal(result.isValid, true, JSON.stringify(result.errors));
