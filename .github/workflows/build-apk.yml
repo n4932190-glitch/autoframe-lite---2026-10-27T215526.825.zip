@@ -445,6 +445,11 @@ jobs:
         run: |
           echo '--- parser.ts ---'
           sed -n '1,320p' src/utils/parser.ts
+          echo '--- App media picker and preview JSX ---'
+          sed -n '570,645p' src/App.tsx
+          echo '--- Renderer loops after memory-safety patch ---'
+          sed -n '520,680p' src/utils/videoRenderer.ts
+          sed -n '830,970p' src/utils/videoRenderer.ts
           echo '--- App timeline relevant symbols ---'
           grep -nE 'Timeline Valid|Matched Images|Total Duration|Audio Track|Output:|Image \$\{|parseResult|handleFileChange|accept=' src/App.tsx || true
           echo '--- App timestamp and validation context ---'
