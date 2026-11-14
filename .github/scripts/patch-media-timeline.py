@@ -396,7 +396,7 @@ app = app.replace('Click "Select Images" to choose images from your device, or c
                   'Click "Select Images & Videos" to choose media from your device, or load sample images for testing.')
 
 preview_pattern = re.compile(
-    r'<img\s+src=\{img\.url\}\s+alt=\{[^}]+\}\s+className="w-full h-full object-cover"\s*/>'
+    r'<img\s+src=\{img\.url\}\s+alt=\{[\s\S]*?\}\s+className="w-full h-full object-cover"\s*/>'
 )
 preview_replacement = """{img.mediaType === 'video' ? (
                         <video
