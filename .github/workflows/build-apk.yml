@@ -439,35 +439,38 @@ jobs:
           echo '--- videoRenderer.ts ---'
           sed -n '1,950p' src/utils/videoRenderer.ts
 
-      - name: Inspect timestamp parser and timeline validation source
+      - name: Apply timestamp-based image/video timing and automatic motion
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: python3 ../.github/scripts/patch-media-timeline.py
+
+      - name: Type-check and test mixed-media timestamp timing
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
         run: |
-          echo '--- parser.ts ---'
-          sed -n '1,320p' src/utils/parser.ts
-          echo '--- App media picker and preview JSX ---'
-          sed -n '570,645p' src/App.tsx
-          echo '--- Renderer loops after memory-safety patch ---'
-          sed -n '520,680p' src/utils/videoRenderer.ts
-          sed -n '830,970p' src/utils/videoRenderer.ts
-          echo '--- App timeline relevant symbols ---'
-          grep -nE 'Timeline Valid|Matched Images|Total Duration|Audio Track|Output:|Image \$\{|parseResult|handleFileChange|accept=' src/App.tsx || true
-          echo '--- App timestamp and validation context ---'
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path('src/App.tsx')
-          lines=p.read_text().splitlines()
-          terms=('parseResult','Timeline Valid','Matched Images','Total Duration','Audio Track','Output:','handleFileChange')
-          hits=[i for i,line in enumerate(lines) if any(t in line for t in terms)]
-          ranges=[]
-          for i in hits:
-              a=max(0,i-10); b=min(len(lines),i+24)
-              if ranges and a<=ranges[-1][1]: ranges[-1]=(ranges[-1][0],max(ranges[-1][1],b))
-              else: ranges.append((a,b))
-          for a,b in ranges:
-              print(f'--- App.tsx lines {a+1}-{b} ---')
-              for j in range(a,b): print(f'{j+1}: {lines[j]}')
-          PY
+          npm run lint --if-present
+          node --import tsx --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { parseTimestampScript } from './src/utils/parser.ts';
+
+          const media = [
+            { id: 'clip-short', name: 'short.mp4', url: '', index: 1, typeIndex: 1, mediaType: 'video', durationSec: 2, width: 1080, height: 1920 },
+            { id: 'clip-long', name: 'long.mp4', url: '', index: 2, typeIndex: 2, mediaType: 'video', durationSec: 2, width: 1920, height: 1080 },
+          ];
+          const result = parseTimestampScript(
+            '00:00:00 - 00:00:01 | Video 1\\n00:00:01 - 00:00:04 | Video 2',
+            media
+          );
+          assert.equal(result.isValid, true, JSON.stringify(result.errors));
+          assert.equal(result.segments[0].videoFitMode, 'trimmed');
+          assert.equal(result.segments[0].playbackRate, 1);
+          assert.equal(result.segments[0].sourceDurationSec, 2);
+          assert.equal(result.segments[1].videoFitMode, 'slowed');
+          assert.ok(Math.abs((result.segments[1].playbackRate || 0) - (2 / 3)) < 0.000001);
+          assert.equal(result.matchedVideoCount, 2);
+          console.log('PASS: 2s video -> 1s timestamp trims the tail at normal speed.');
+          console.log('PASS: 2s video -> 3s timestamp slows to 0.6667x to fill the slot.');
+          JS
 
       - name: Build web assets
         if: steps.project.outputs.kind == 'web'
