@@ -273,3 +273,432 @@ export function parseTimestampScript(scriptText: string, images: ImportedImage[]
 """
 Path('src/utils/parser.ts').write_text(parser_text)
 print('Parser replaced with mixed media matching and deterministic video timing.')
+
+
+# 2) App UI/import: accept mixed media, capture dimensions/duration, and show validation.
+app_path = Path('src/App.tsx')
+app = app_path.read_text()
+
+start = app.index('  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {')
+end = app.index('  const handleLoadSampleImages = () => {', start)
+handler = r"""  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const fileList = Array.from(files);
+    const newImages: ImportedImage[] = [];
+    let imageIndex = 0;
+    let videoIndex = 0;
+    const importErrors: string[] = [];
+
+    for (let index = 0; index < fileList.length; index++) {
+      const file = fileList[index];
+      const isVideo = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|3gp)$/i.test(file.name);
+      const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name);
+      if (!isVideo && !isImage) {
+        importErrors.push(file.name + ': unsupported media type');
+        continue;
+      }
+
+      const url = URL.createObjectURL(file);
+      try {
+        let width = 0;
+        let height = 0;
+        let durationSec: number | undefined;
+
+        if (isVideo) {
+          const metadata = await new Promise<{ width: number; height: number; durationSec: number }>((resolve, reject) => {
+            const probe = document.createElement('video');
+            probe.preload = 'metadata';
+            probe.muted = true;
+            probe.playsInline = true;
+            probe.onloadedmetadata = () => {
+              const result = {
+                width: probe.videoWidth,
+                height: probe.videoHeight,
+                durationSec: probe.duration,
+              };
+              probe.pause();
+              probe.removeAttribute('src');
+              probe.load();
+              if (!Number.isFinite(result.durationSec) || result.durationSec <= 0 || !result.width || !result.height) {
+                reject(new Error('Video metadata is invalid or unsupported.'));
+              } else {
+                resolve(result);
+              }
+            };
+            probe.onerror = () => reject(new Error('This video format cannot be decoded by the device browser.'));
+            probe.src = url;
+            probe.load();
+          });
+          width = metadata.width;
+          height = metadata.height;
+          durationSec = metadata.durationSec;
+          videoIndex += 1;
+        } else {
+          const metadata = await new Promise<{ width: number; height: number }>((resolve, reject) => {
+            const probe = new Image();
+            probe.onload = () => resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
+            probe.onerror = () => reject(new Error('Image could not be decoded.'));
+            probe.src = url;
+          });
+          width = metadata.width;
+          height = metadata.height;
+          imageIndex += 1;
+        }
+
+        newImages.push({
+          id: 'user_media_' + Date.now() + '_' + index,
+          name: file.name,
+          url,
+          index: index + 1,
+          mediaType: isVideo ? 'video' : 'image',
+          typeIndex: isVideo ? videoIndex : imageIndex,
+          width,
+          height,
+          durationSec,
+        });
+      } catch (err: any) {
+        URL.revokeObjectURL(url);
+        importErrors.push(file.name + ': ' + (err?.message || 'could not be imported'));
+      }
+    }
+
+    if (newImages.length > 0) {
+      setImages(newImages);
+      setExportResult(null);
+      setErrorMessage(importErrors.length ? importErrors.join(' | ') : null);
+    } else {
+      setErrorMessage(importErrors.join(' | ') || 'No supported images or videos were selected.');
+    }
+  };
+
+"""
+app = app[:start] + handler + app[end:]
+
+app = replace_once(app, '                accept="image/*"', '                accept="image/*,video/*"', 'mixed media picker')
+app = app.replace(
+    'Import photos via the Android Photo Picker. Images are mapped as Image 1, Image 2, etc.',
+    'Import images and video clips. Use Image 1, Video 1, or the exact file name in your timestamp script.'
+)
+app = app.replace(
+    "<span>{images.length === 0 ? 'Select Images' : 'Change Images'}</span>",
+    "<span>{images.length === 0 ? 'Select Images & Videos' : 'Change Media'}</span>"
+)
+app = app.replace(
+    '{images.length} images selected (Mapped as Image 1 through Image {images.length})',
+    "{images.length} media selected ({images.filter((item) => item.mediaType !== 'video').length} images, {images.filter((item) => item.mediaType === 'video').length} videos)"
+)
+app = app.replace('title="Reset to 4 test photos"', 'title="Reset to 4 sample images"')
+app = app.replace('<p className="text-sm text-slate-300 font-medium">No images selected yet</p>',
+                  '<p className="text-sm text-slate-300 font-medium">No media selected yet</p>')
+app = app.replace('Click "Select Images" to choose images from your device, or click "Load 4 Test Images" for immediate testing.',
+                  'Click "Select Images & Videos" to choose media from your device, or load sample images for testing.')
+
+preview_pattern = re.compile(
+    r'<img\s+src=\{img\.url\}\s+alt=\{[^}]+\}\s+className="w-full h-full object-cover"\s*/>'
+)
+preview_replacement = """{img.mediaType === 'video' ? (
+                        <video
+                          src={img.url}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <img
+                          src={img.url}
+                          alt={"Image " + img.index + " - " + img.name}
+                          className="w-full h-full object-cover"
+                        />
+                      )}"""
+app, preview_count = preview_pattern.subn(preview_replacement, app, count=1)
+if preview_count != 1:
+    raise SystemExit('Could not update the selected-media preview to render video clips.')
+
+app = replace_once(
+    app,
+    '<span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur text-[11px] font-bold text-white shadow">\n                        Image {img.index}\n                      </span>',
+    '<span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur text-[11px] font-bold text-white shadow">\n                        {img.mediaType === "video" ? "Video " : "Image "}{img.typeIndex || img.index}\n                      </span>',
+    'media preview badge'
+)
+app = replace_once(
+    app,
+    '<p className="text-[10px] text-slate-400">Label: Image {img.index}</p>',
+    '<p className="text-[10px] text-slate-400">Label: {img.mediaType === "video" ? "Video " : "Image "}{img.typeIndex || img.index}</p>',
+    'media preview label'
+)
+app = app.replace("'Script & Image Validation Issues'", "'Script & Media Validation Issues'")
+app = replace_once(
+    app,
+    'Matched Images: <strong className="text-white">{parseResult.matchedCount} of {parseResult.segments.length}</strong>',
+    'Matched Media: <strong className="text-white">{parseResult.matchedCount} of {parseResult.segments.length}</strong> <span className="text-slate-400">({parseResult.matchedImageCount} images · {parseResult.matchedVideoCount} videos)</span>',
+    'validation matched count'
+)
+app = replace_once(
+    app,
+    "{idx % 2 === 0 ? 'Zoom In' : 'Zoom Out'}",
+    "{getSegmentMotionLabel(seg, idx)}",
+    'validation motion label'
+)
+motion_helper_anchor = '  // Audio trimming & timeline calculation\n'
+motion_helper = """  const getSegmentMotionLabel = (segment: TimelineSegment, index: number) => {
+    const media = images.find((item) => item.id === segment.matchedImageId);
+    if (media?.width && media?.height && media.width / media.height < 0.8) return 'Vertical Scroll';
+    return index % 2 === 0 ? 'Zoom In' : 'Zoom Out';
+  };
+
+"""
+app = replace_once(app, motion_helper_anchor, motion_helper + motion_helper_anchor, 'automatic motion validation helper')
+fit_badge_anchor = """                  </span>
+                </div>
+              ))}
+"""
+fit_badge = """                  </span>
+                  {seg.matchedImageType === 'video' && (
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 font-medium">
+                      {seg.videoFitMode === 'slowed'
+                        ? 'Slowed ' + (seg.playbackRate || 1).toFixed(2) + 'x'
+                        : seg.videoFitMode === 'trimmed' ? 'Trimmed' : 'Normal speed'}
+                    </span>
+                  )}
+                </div>
+              ))}
+"""
+app = replace_once(app, fit_badge_anchor, fit_badge, 'video fit badge')
+app_path.write_text(app)
+print('App patched: mixed-media selection, video previews, per-media labels, and timing validation.')
+
+# 3) Renderer: seek video frames according to each timestamp slot and add automatic portrait scroll.
+renderer_path = Path('src/utils/videoRenderer.ts')
+renderer = renderer_path.read_text()
+
+helper_anchor = '/**\n * Draws a single video frame onto the canvas:'
+media_helpers = r"""type RenderableMedia = HTMLImageElement | HTMLVideoElement;
+
+async function loadVideoElement(url: string): Promise<HTMLVideoElement> {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.onloadeddata = () => {
+      video.onloadeddata = null;
+      video.onerror = null;
+      resolve(video);
+    };
+    video.onerror = () => reject(new Error('Unable to decode this video clip. Try MP4 (H.264) or WebM.'));
+    video.src = url;
+    video.load();
+  });
+}
+
+async function seekVideoFrame(video: HTMLVideoElement, requestedTimeSec: number): Promise<void> {
+  const safeEnd = Number.isFinite(video.duration)
+    ? Math.max(0, video.duration - Math.min(0.02, video.duration / 10))
+    : requestedTimeSec;
+  const target = Math.max(0, Math.min(requestedTimeSec, safeEnd));
+  if (video.readyState >= 2 && Math.abs(video.currentTime - target) < 0.002) return;
+
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('error', onError);
+    };
+    const onSeeked = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error('Could not seek to the timestamp in this video clip.'));
+    };
+    video.addEventListener('seeked', onSeeked, { once: true });
+    video.addEventListener('error', onError, { once: true });
+    try {
+      video.currentTime = target;
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
+function getRenderableDimensions(media: RenderableMedia): { width: number; height: number } {
+  if ('videoWidth' in media) return { width: media.videoWidth, height: media.videoHeight };
+  return { width: media.naturalWidth, height: media.naturalHeight };
+}
+
+function resolveAutomaticMotion(
+  media: RenderableMedia,
+  progress: number,
+  segmentIndex: number
+): { zoomFactor: number; verticalScrollProgress?: number } {
+  const dimensions = getRenderableDimensions(media);
+  const aspect = dimensions.width > 0 && dimensions.height > 0
+    ? dimensions.width / dimensions.height
+    : 1;
+  const clamped = Math.max(0, Math.min(1, progress));
+  if (aspect < 0.8) {
+    // Portrait assets pan from top to bottom; a slight zoom supplies movement even at 9:16 output.
+    return { zoomFactor: 1.08, verticalScrollProgress: clamped };
+  }
+  return { zoomFactor: calculateZoomFactor(clamped, segmentIndex) };
+}
+
+"""
+renderer = replace_once(renderer, helper_anchor, media_helpers + helper_anchor, 'insert media renderer helpers')
+
+draw_start = renderer.index('export function drawVideoFrame(')
+draw_end = renderer.index('/**\n * Creates and exports actual playable MP4 video.', draw_start)
+draw_func = r"""export function drawVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  img: RenderableMedia | null,
+  zoomFactor: number,
+  width: number,
+  height: number,
+  verticalScrollProgress?: number
+): void {
+  ctx.fillStyle = '#0a0a0c';
+  ctx.fillRect(0, 0, width, height);
+  if (!img) return;
+
+  const dimensions = getRenderableDimensions(img);
+  const imgW = dimensions.width;
+  const imgH = dimensions.height;
+  if (!imgW || !imgH) return;
+
+  const canvasAspect = width / height;
+  const imgAspect = imgW / imgH;
+
+  // Blurred background, preserved for both still images and moving clips.
+  ctx.save();
+  const bgScale = imgAspect > canvasAspect ? height / imgH : width / imgW;
+  const bgW = imgW * bgScale * 1.15;
+  const bgH = imgH * bgScale * 1.15;
+  const bgX = (width - bgW) / 2;
+  const bgY = (height - bgH) / 2;
+  const blurPx = Math.max(16, Math.round(width * 0.04));
+  ctx.filter = 'blur(' + blurPx + 'px) brightness(0.65) saturate(1.2)';
+  ctx.drawImage(img, bgX, bgY, bgW, bgH);
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+
+  ctx.save();
+  let fgScale: number;
+  if (verticalScrollProgress !== undefined) {
+    // Cover the canvas width; pan vertically through tall media instead of shrinking it to fit.
+    fgScale = Math.max(width / imgW, height / imgH);
+  } else {
+    fgScale = imgAspect > canvasAspect ? width / imgW : height / imgH;
+  }
+  const scaledFgW = imgW * fgScale * zoomFactor;
+  const scaledFgH = imgH * fgScale * zoomFactor;
+  const fgX = (width - scaledFgW) / 2;
+  const overflowY = Math.max(0, scaledFgH - height);
+  const progress = verticalScrollProgress === undefined
+    ? 0.5
+    : Math.max(0, Math.min(1, verticalScrollProgress));
+  const fgY = verticalScrollProgress === undefined
+    ? (height - scaledFgH) / 2
+    : -overflowY * progress;
+
+  ctx.filter = 'none';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 6;
+  ctx.drawImage(img, fgX, fgY, scaledFgW, scaledFgH);
+  ctx.restore();
+}
+
+"""
+renderer = renderer[:draw_start] + draw_func + renderer[draw_end:]
+
+# The workflow has already inserted bounded-memory lazy loading for each renderer path.
+renderer, declaration_count = re.subn(
+    r'let currentImage: HTMLImageElement \| null = null;',
+    'let currentImage: RenderableMedia | null = null;',
+    renderer
+)
+if declaration_count != 2:
+    raise SystemExit('Expected two lazy-render media declarations; found ' + str(declaration_count))
+
+frame_pattern = re.compile(
+    r'(?ms)^([ \t]*)let img: HTMLImageElement \| null = null;\n'
+    r'\1let zoomFactor = 1\.0;\n\n'
+    r'\1if \(activeSeg && activeSeg\.matchedImageId\) \{.*?\n'
+    r'\1\}\n\n'
+    r'\1drawVideoFrame\(ctx, img, zoomFactor, videoWidth, videoHeight\);'
+)
+
+def render_frame_replacement(match):
+    indent = match.group(1)
+    lines = [
+        'let frameMedia: RenderableMedia | null = null;',
+        'let zoomFactor = 1.0;',
+        'let verticalScrollProgress: number | undefined;',
+        '',
+        'if (activeSeg && activeSeg.matchedImageId) {',
+        '  if (activeSeg.matchedImageId !== currentImageId) {',
+        '    if (currentImage) {',
+        '      if ("videoWidth" in currentImage) {',
+        '        currentImage.pause();',
+        '        currentImage.removeAttribute("src");',
+        '        currentImage.load();',
+        '      } else {',
+        '        currentImage.onload = null;',
+        '        currentImage.onerror = null;',
+        '        currentImage.removeAttribute("src");',
+        '      }',
+        '    }',
+        '    currentImage = null;',
+        '    currentImageId = activeSeg.matchedImageId;',
+        '    const mediaData = images.find((item) => item.id === currentImageId);',
+        '    if (!mediaData) throw new Error("The media item for this timestamp is missing.");',
+        '    onProgress?.({',
+        '      currentSec: tSec,',
+        '      totalSec: totalDurationSec,',
+        '      percentage: Math.round(5 + (frameIdx / totalFrames) * 85),',
+        '      currentFrame: frameIdx,',
+        '      totalFrames,',
+        '      status: "Loading " + (mediaData.mediaType === "video" ? "video " : "image ") + mediaData.name + "...",',
+        '    });',
+        '    try {',
+        '      currentImage = mediaData.mediaType === "video"',
+        '        ? await loadVideoElement(mediaData.url)',
+        '        : await loadImage(mediaData.url);',
+        '    } catch (error) {',
+        '      currentImageId = null;',
+        '      throw new Error("Unable to load media " + mediaData.name + ": " + String((error as any)?.message || error));',
+        '    }',
+        '  }',
+        '  frameMedia = currentImage;',
+        '  const segmentProgress = (tSec - activeSeg.startSec) / Math.max(0.01, activeSeg.durationSec);',
+        '  if (frameMedia && "videoWidth" in frameMedia) {',
+        '    const rate = activeSeg.playbackRate || 1;',
+        '    const targetSourceTime = Math.max(0, (tSec - activeSeg.startSec) * rate);',
+        '    await seekVideoFrame(frameMedia, targetSourceTime);',
+        '  }',
+        '  if (frameMedia) {',
+        '    const motion = resolveAutomaticMotion(frameMedia, segmentProgress, segIndex);',
+        '    zoomFactor = motion.zoomFactor;',
+        '    verticalScrollProgress = motion.verticalScrollProgress;',
+        '  }',
+        '}',
+        '',
+        'drawVideoFrame(ctx, frameMedia, zoomFactor, videoWidth, videoHeight, verticalScrollProgress);',
+    ]
+    return '\n'.join(indent + line if line else '' for line in lines)
+
+renderer, frame_count = frame_pattern.subn(render_frame_replacement, renderer)
+if frame_count != 2:
+    raise SystemExit('Expected to patch both WebCodecs and MediaRecorder frame loops; patched ' + str(frame_count))
+
+renderer_path.write_text(renderer)
+print('Renderer patched: image/video frame seeking, trim/slow timing, Ken Burns zoom, and portrait vertical scroll.')
