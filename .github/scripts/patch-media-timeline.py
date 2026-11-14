@@ -278,6 +278,15 @@ print('Parser replaced with mixed media matching and deterministic video timing.
 # 2) App UI/import: accept mixed media, capture dimensions/duration, and show validation.
 app_path = Path('src/App.tsx')
 app = app_path.read_text()
+# Capacitor Filesystem treats base64 as the default binary input when encoding is omitted.
+# The existing workflow's Encoding.BASE64 enum member does not exist in Capacitor 8.
+app = app.replace(
+    "import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';",
+    "import { Filesystem, Directory } from '@capacitor/filesystem';"
+)
+app, base64_encoding_count = app.replace("encoding: Encoding.BASE64", "encoding: undefined"), app.count("encoding: Encoding.BASE64")
+if base64_encoding_count != 2:
+    raise SystemExit("Expected two existing non-existent Encoding.BASE64 references; found " + str(base64_encoding_count))
 
 start = app.index('  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {')
 end = app.index('  const handleLoadSampleImages = () => {', start)
