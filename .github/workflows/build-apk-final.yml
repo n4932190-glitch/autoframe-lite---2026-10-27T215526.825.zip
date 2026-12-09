@@ -1,4 +1,5 @@
 name: AutoFrame Lite APK - Direct MediaStore Export
+# Native MediaStore fallback avoids the extra Filesystem Gradle module.
 
 on:
   workflow_dispatch:
@@ -52,7 +53,7 @@ jobs:
         working-directory: source
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
-          npm install --legacy-peer-deps --no-audit --no-fund @capacitor/core @capacitor/android @capacitor/filesystem
+          npm install --legacy-peer-deps --no-audit --no-fund @capacitor/core @capacitor/android
           npm install --legacy-peer-deps --no-audit --no-fund --save-dev @capacitor/cli
 
       - name: Patch export pipeline and save UI
