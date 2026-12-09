@@ -1,4 +1,5 @@
 name: Build AutoFrame Lite APK (Direct Storage Export)
+# Re-run after updating the export fallback encoding.
 
 on:
   workflow_dispatch:
