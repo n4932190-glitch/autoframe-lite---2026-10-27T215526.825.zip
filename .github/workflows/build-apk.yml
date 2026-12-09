@@ -511,11 +511,11 @@ jobs:
 
           target_marker = """  const sampleRate = audioBuffer ? audioBuffer.sampleRate : 44100;
 
-            const muxer = new Muxer({
-                target: new ArrayBufferTarget(),"""
+  const muxer = new Muxer({
+    target: new ArrayBufferTarget(),"""
           target_setup = """  const sampleRate = audioBuffer ? audioBuffer.sampleRate : 44100;
 
-            const now = new Date();
+  const now = new Date();
             const timeStr = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14);
             const ratioLabel = aspectRatio.replace(':', 'x');
             const filename = 'AutoFrameLite_' + resolution + '_' + fps + 'fps_' + ratioLabel + '_' + timeStr + '.mp4';
