@@ -240,6 +240,64 @@ jobs:
           print('Added explicit Save Video button and Capacitor device-saving flow.')
           PY
 
+
+      - name: Update UI for live-to-storage exports
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('src/App.tsx')
+          s = p.read_text()
+
+          old_guard = "if (!exportResult || isSavingVideo) return;"
+          if s.count(old_guard) != 1:
+              raise SystemExit("Could not locate the automatic-save handler guard exactly once.")
+          s = s.replace(old_guard, "if (!exportResult || isSavingVideo || exportResult.savedToDevice) return;", 1)
+
+          old_auto = "if (!blob || isSavingVideo || lastAutoSavedBlobRef.current === blob) return;"
+          if s.count(old_auto) != 1:
+              raise SystemExit("Could not locate the auto-save effect exactly once.")
+          s = s.replace(
+              old_auto,
+              "if (exportResult?.savedToDevice) { setSaveMessage('Video saved directly to Movies/AutoFrameLite during export.'); return; }\n            " + old_auto,
+              1
+          )
+
+          anchor_start = s.find('              <a\n                href={exportResult.url}')
+          if anchor_start < 0:
+              raise SystemExit("Could not find the output download link.")
+          anchor_end = s.find('              </a>', anchor_start)
+          if anchor_end < 0:
+              raise SystemExit("Could not find the end of the output download link.")
+          anchor_end += len('              </a>')
+          anchor = s[anchor_start:anchor_end]
+          s = s[:anchor_start] + "{!exportResult.savedToDevice && (\n" + anchor + "\n              )}" + s[anchor_end:]
+
+          video_start = s.find('                <video\n', anchor_start)
+          if video_start < 0:
+              raise SystemExit("Could not find the export preview video element.")
+          video_end = s.find('                />', video_start)
+          if video_end < 0:
+              raise SystemExit("Could not find the end of the export preview video element.")
+          video_end += len('                />')
+          video = s[video_start:video_end]
+          replacement = """{!exportResult.savedToDevice ? (
+          """ + video + """
+                ) : (
+                  <div className="w-full h-full min-h-[180px] flex flex-col items-center justify-center gap-3 p-6 text-center text-emerald-300 bg-slate-950" role="status">
+                    <CheckCircle2 className="w-10 h-10" />
+                    <p className="text-sm font-semibold">Video is saved directly to Movies/AutoFrameLite.</p>
+                    <p className="text-xs text-slate-400">The MP4 is written while frames are encoded. No second export-copy step is needed.</p>
+                  </div>
+                )}"""
+          s = s[:video_start] + replacement + s[video_end:]
+
+          p.write_text(s)
+          print("Updated completion UI for direct MediaStore exports.")
+          PY
+
       - name: Improve long-project export memory usage
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
@@ -388,6 +446,226 @@ jobs:
           print('Patched renderer: lazy image decode, bounded encoder queues, and lower MP4 finalization memory.')
           PY
 
+
+      - name: Stream MP4 directly to Android storage during export
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path('src/utils/videoRenderer.ts')
+          source = path.read_text()
+
+          def replace_once(old, new, label):
+              global source
+              count = source.count(old)
+              if count != 1:
+                  raise SystemExit(f"{label}: expected one match, found {count}")
+              source = source.replace(old, new, 1)
+
+          replace_once(
+              "import { Muxer, ArrayBufferTarget } from 'mp4-muxer';",
+              "import { Muxer, ArrayBufferTarget, StreamTarget } from 'mp4-muxer';\nimport { Capacitor, registerPlugin } from '@capacitor/core';",
+              "MP4 streaming imports"
+          )
+
+          replace_once(
+              "  audioName?: string;\n}",
+              "  audioName?: string;\n  savedToDevice?: boolean;\n  deviceUri?: string;\n}",
+              "export result device fields"
+          )
+
+          bridge_code = '''
+          interface NativeVideoExportBridge {
+            start(options: { filename: string }): Promise<{ uri: string }>;
+            write(options: { position: number; data: string }): Promise<{ written: number }>;
+            finish(): Promise<{ uri: string; fileSize: number }>;
+            abort(): Promise<void>;
+          }
+
+          const NativeVideoExport = registerPlugin<NativeVideoExportBridge>('NativeVideoExport');
+
+          function encodeMp4ChunkToBase64(bytes: Uint8Array): string {
+            let binary = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) {
+              binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+            }
+            return btoa(binary);
+          }
+          '''
+          replace_once(
+              "\n}\n\n/**\n * Loads an image from a URL",
+              "\n}\n\n" + bridge_code + "\n/**\n * Loads an image from a URL",
+              "native output bridge declaration"
+          )
+
+          marker = "console.warn('WebCodecs rendering failed, falling back to MediaRecorder:', err?.message || err);"
+          if source.count(marker) != 1:
+              raise SystemExit("Could not find the WebCodecs fallback handler.")
+          source = source.replace(
+              marker,
+              "if (Capacitor.getPlatform() === 'android') { try { await NativeVideoExport.abort(); } catch {} }\n      " + marker,
+              1
+          )
+
+          target_marker = """  const sampleRate = audioBuffer ? audioBuffer.sampleRate : 44100;
+
+            const muxer = new Muxer({
+                target: new ArrayBufferTarget(),"""
+          target_setup = """  const sampleRate = audioBuffer ? audioBuffer.sampleRate : 44100;
+
+            const now = new Date();
+            const timeStr = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+            const ratioLabel = aspectRatio.replace(':', 'x');
+            const filename = 'AutoFrameLite_' + resolution + '_' + fps + 'fps_' + ratioLabel + '_' + timeStr + '.mp4';
+            const useNativeStream = Capacitor.getPlatform() === 'android';
+            let pendingWriteBytes = 0;
+            let nativeWriteError: Error | null = null;
+            let nativeWriteChain: Promise<void> = Promise.resolve();
+
+            if (useNativeStream) {
+              await NativeVideoExport.start({ filename });
+            }
+
+            const arrayBufferTarget = new ArrayBufferTarget();
+            const streamTarget = useNativeStream
+              ? new StreamTarget({
+                  onData: (data, position) => {
+                    const chunk = data.slice();
+                    const base64 = encodeMp4ChunkToBase64(chunk);
+                    pendingWriteBytes += chunk.byteLength;
+                    nativeWriteChain = nativeWriteChain
+                      .then(async () => {
+                        if (nativeWriteError) throw nativeWriteError;
+                        await NativeVideoExport.write({ position, data: base64 });
+                      })
+                      .catch((error) => {
+                        nativeWriteError = error instanceof Error ? error : new Error(String(error));
+                      })
+                      .finally(() => {
+                        pendingWriteBytes -= chunk.byteLength;
+                      });
+                  },
+                  chunked: true,
+                  chunkSize: 512 * 1024,
+                })
+              : null;
+            const outputTarget = streamTarget || arrayBufferTarget;
+
+            const muxer = new Muxer({
+                target: outputTarget,"""
+          if target_marker not in source:
+              raise SystemExit("Could not locate WebCodecs MP4 target construction.")
+          source = source.replace(target_marker, target_setup, 1)
+
+          frame_marker = "const frame = new VideoFrame(canvas, {"
+          frame_insert = """if (useNativeStream) {
+                  while (pendingWriteBytes > 4 * 1024 * 1024 && !nativeWriteError && !abortSignal?.aborted) {
+                    await new Promise<void>((resolve) => setTimeout(resolve, 4));
+                  }
+                  if (nativeWriteError) throw nativeWriteError;
+                  if (abortSignal?.aborted) throw new Error('Export was cancelled by user.');
+                }
+
+                const frame = new VideoFrame(canvas, {"""
+          replace_once(frame_marker, frame_insert, "native write backpressure")
+
+          finalize_marker = """  muxer.finalize();
+
+            const buffer = muxer.target.buffer;
+            const blob = new Blob([buffer], { type: 'video/mp4' });
+            const url = URL.createObjectURL(blob);
+            const now = new Date();
+            const timeStr = now.toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+            const ratioLabel = aspectRatio.replace(':', 'x');
+            const filename = 'AutoFrameLite_' + resolution + '_' + fps + 'fps_' + ratioLabel + '_' + timeStr + '.mp4';"""
+          finalize_replacement = """  muxer.finalize();
+
+            if (useNativeStream) {
+              await nativeWriteChain;
+              if (nativeWriteError) throw nativeWriteError;
+              const savedFile = await NativeVideoExport.finish();
+              onProgress?.({
+                currentSec: totalDurationSec,
+                totalSec: totalDurationSec,
+                percentage: 100,
+                currentFrame: totalFrames,
+                totalFrames,
+                status: 'Export complete — saved to Movies/AutoFrameLite.',
+              });
+              return {
+                blob: new Blob([], { type: 'video/mp4' }),
+                url: '',
+                filename,
+                durationSec: totalDurationSec,
+                width: videoWidth,
+                height: videoHeight,
+                aspectRatio,
+                resolution,
+                fps,
+                fileSize: savedFile.fileSize,
+                hasAudio: !!audioBuffer,
+                audioName,
+                savedToDevice: true,
+                deviceUri: savedFile.uri,
+              };
+            }
+
+            const buffer = arrayBufferTarget.buffer;
+            const blob = new Blob([buffer], { type: 'video/mp4' });
+            const url = URL.createObjectURL(blob);"""
+          if finalize_marker not in source:
+              raise SystemExit("Could not locate MP4 finalization block.")
+          source = source.replace(finalize_marker, finalize_replacement, 1)
+
+          marker = "  return candidates;\n}"
+          hardware_order = """  const hardwareCandidates = candidates.map((candidate) => ({
+              ...candidate,
+              hardwareAcceleration: 'prefer-hardware' as const,
+            }));
+            candidates.unshift(...hardwareCandidates);
+
+            return candidates;
+          }"""
+          replace_once(marker, hardware_order, "hardware-first encoder selection")
+
+          bitrate_marker = "const effectiveBitrate = Math.round(bitrate * (fps === 60 ? 1.4 : fps === 25 ? 0.9 : 1.0));"
+          replace_once(
+              bitrate_marker,
+              "const effectiveBitrate = Math.round(bitrate * (fps === 60 ? 1.4 : fps === 25 ? 0.9 : 1.0) * 0.88);",
+              "conservative file-size bitrate tuning"
+          )
+
+          path.write_text(source)
+          print("Installed streamed MediaStore MP4 output, bounded native writes, hardware-first encoding, and 12% bitrate reduction.")
+          PY
+
+
+      - name: Validate live streaming export patch
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          renderer = Path('src/utils/videoRenderer.ts').read_text()
+          app = Path('src/App.tsx').read_text()
+          checks = {
+              'MP4 StreamTarget': 'new StreamTarget(' in renderer,
+              'native MediaStore write bridge': 'NativeVideoExport.write' in renderer,
+              'bounded storage write queue': 'pendingWriteBytes > 4 * 1024 * 1024' in renderer,
+              'direct-to-device completion marker': 'savedToDevice: true' in renderer,
+              'hardware encoder preference': "'prefer-hardware' as const" in renderer,
+              'lower output bitrate': '* 0.88' in renderer,
+              'auto-save bypass for streamed results': 'exportResult?.savedToDevice' in app,
+              'direct-save UI': 'Video is saved directly to Movies/AutoFrameLite.' in app,
+          }
+          failed = [name for name, ok in checks.items() if not ok]
+          if failed:
+              raise SystemExit('Streaming export patch validation failed: ' + ', '.join(failed))
+          print('Validated:', ', '.join(checks))
+          PY
+
       - name: Validate long-project export memory fixes
         if: steps.project.outputs.kind == 'web'
         working-directory: ${{ steps.project.outputs.directory }}
@@ -455,6 +733,239 @@ jobs:
           fi
           npx cap add android
           npx cap sync android
+
+
+      - name: Add native Android MediaStore streaming plugin
+        if: steps.project.outputs.kind == 'web'
+        working-directory: ${{ steps.project.outputs.directory }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          java_root = Path('android/app/src/main/java')
+          mains = list(java_root.rglob('MainActivity.java')) + list(java_root.rglob('MainActivity.kt'))
+          if len(mains) != 1:
+              raise SystemExit(f'Expected one generated MainActivity, found {len(mains)}')
+          main = mains[0]
+          package = '.'.join(main.relative_to(java_root).parent.parts)
+          plugin = main.parent / 'NativeVideoExportPlugin.java'
+
+          plugin_source = r'''package __PACKAGE__;
+
+          import android.content.ContentValues;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.os.ParcelFileDescriptor;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          import java.io.FileOutputStream;
+          import java.nio.ByteBuffer;
+          import java.nio.channels.FileChannel;
+
+          @CapacitorPlugin(name = "NativeVideoExport")
+          public class NativeVideoExportPlugin extends Plugin {
+              private Uri outputUri;
+              private ParcelFileDescriptor descriptor;
+              private FileOutputStream outputStream;
+              private FileChannel outputChannel;
+
+              @PluginMethod
+              public synchronized void start(PluginCall call) {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                      call.reject("Direct Movies-folder streaming requires Android 10 or newer.");
+                      return;
+                  }
+                  if (outputUri != null) {
+                      call.reject("Another video export is already writing to storage.");
+                      return;
+                  }
+
+                  String filename = call.getString("filename");
+                  if (filename == null || filename.trim().isEmpty()) {
+                      call.reject("A video filename is required.");
+                      return;
+                  }
+                  filename = filename.replaceAll("[\\\\/:*?\"<>|]", "_");
+
+                  try {
+                      ContentValues values = new ContentValues();
+                      values.put(MediaStore.Video.Media.DISPLAY_NAME, filename);
+                      values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                      values.put(
+                          MediaStore.Video.Media.RELATIVE_PATH,
+                          Environment.DIRECTORY_MOVIES + "/AutoFrameLite"
+                      );
+                      values.put(MediaStore.Video.Media.IS_PENDING, 1);
+
+                      Uri uri = getContext().getContentResolver().insert(
+                          MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                          values
+                      );
+                      if (uri == null) {
+                          call.reject("Android could not create the output video in Movies/AutoFrameLite.");
+                          return;
+                      }
+
+                      ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(uri, "rw");
+                      if (pfd == null) {
+                          getContext().getContentResolver().delete(uri, null, null);
+                          call.reject("Android could not open the output video for writing.");
+                          return;
+                      }
+
+                      outputUri = uri;
+                      descriptor = pfd;
+                      outputStream = new FileOutputStream(pfd.getFileDescriptor());
+                      outputChannel = outputStream.getChannel();
+
+                      JSObject result = new JSObject();
+                      result.put("uri", uri.toString());
+                      call.resolve(result);
+                  } catch (Exception error) {
+                      closeOutput();
+                      if (outputUri != null) {
+                          getContext().getContentResolver().delete(outputUri, null, null);
+                          outputUri = null;
+                      }
+                      call.reject("Could not start direct video export: " + error.getMessage(), error);
+                  }
+              }
+
+              @PluginMethod
+              public synchronized void write(PluginCall call) {
+                  if (outputChannel == null) {
+                      call.reject("No active video export is open.");
+                      return;
+                  }
+                  String encoded = call.getString("data");
+                  Long positionValue = call.getLong("position");
+                  if (encoded == null || positionValue == null || positionValue < 0) {
+                      call.reject("Video data and a valid file position are required.");
+                      return;
+                  }
+
+                  try {
+                      byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+                      outputChannel.position(positionValue);
+                      ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                      while (buffer.hasRemaining()) {
+                          outputChannel.write(buffer);
+                      }
+                      JSObject result = new JSObject();
+                      result.put("written", bytes.length);
+                      call.resolve(result);
+                  } catch (Exception error) {
+                      call.reject("Could not write an MP4 data chunk: " + error.getMessage(), error);
+                  }
+              }
+
+              @PluginMethod
+              public synchronized void finish(PluginCall call) {
+                  if (outputUri == null || outputChannel == null) {
+                      call.reject("No active video export is available to finish.");
+                      return;
+                  }
+
+                  Uri uri = outputUri;
+                  try {
+                      long fileSize = outputChannel.size();
+                      outputChannel.force(true);
+                      closeOutput();
+
+                      ContentValues values = new ContentValues();
+                      values.put(MediaStore.Video.Media.IS_PENDING, 0);
+                      int updated = getContext().getContentResolver().update(uri, values, null, null);
+                      if (updated <= 0) {
+                          getContext().getContentResolver().delete(uri, null, null);
+                          outputUri = null;
+                          call.reject("Android could not publish the completed MP4.");
+                          return;
+                      }
+
+                      outputUri = null;
+                      JSObject result = new JSObject();
+                      result.put("uri", uri.toString());
+                      result.put("fileSize", fileSize);
+                      call.resolve(result);
+                  } catch (Exception error) {
+                      closeOutput();
+                      getContext().getContentResolver().delete(uri, null, null);
+                      outputUri = null;
+                      call.reject("Could not finalize the MP4 file: " + error.getMessage(), error);
+                  }
+              }
+
+              @PluginMethod
+              public synchronized void abort(PluginCall call) {
+                  Uri uri = outputUri;
+                  closeOutput();
+                  if (uri != null) {
+                      getContext().getContentResolver().delete(uri, null, null);
+                      outputUri = null;
+                  }
+                  call.resolve();
+              }
+
+              private void closeOutput() {
+                  try { if (outputChannel != null) outputChannel.close(); } catch (Exception ignored) {}
+                  try { if (outputStream != null) outputStream.close(); } catch (Exception ignored) {}
+                  try { if (descriptor != null) descriptor.close(); } catch (Exception ignored) {}
+                  outputChannel = null;
+                  outputStream = null;
+                  descriptor = null;
+              }
+          }
+          '''
+          plugin_source = plugin_source.replace('__PACKAGE__', package)
+          plugin.write_text(plugin_source)
+
+          if main.suffix == '.java':
+              text = main.read_text()
+              if 'registerPlugin(NativeVideoExportPlugin.class)' not in text:
+                  if 'import android.os.Bundle;' not in text:
+                      text = text.replace('package ' + package + ';', 'package ' + package + ';\n\nimport android.os.Bundle;', 1)
+                  if 'public void onCreate(Bundle savedInstanceState)' in text:
+                      text = text.replace(
+                          'super.onCreate(savedInstanceState);',
+                          'registerPlugin(NativeVideoExportPlugin.class);\n        super.onCreate(savedInstanceState);',
+                          1
+                      )
+                  else:
+                      text = text.replace(
+                          'extends BridgeActivity {',
+                          'extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativeVideoExportPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n',
+                          1
+                      )
+              main.write_text(text)
+          else:
+              text = main.read_text()
+              if 'registerPlugin(NativeVideoExportPlugin::class.java)' not in text:
+                  if 'override fun onCreate' not in text:
+                      text = text.replace(
+                          'class MainActivity : BridgeActivity() {',
+                          'class MainActivity : BridgeActivity() {\n    override fun onCreate(savedInstanceState: android.os.Bundle?) {\n        registerPlugin(NativeVideoExportPlugin::class.java)\n        super.onCreate(savedInstanceState)\n    }\n',
+                          1
+                      )
+                  else:
+                      text = text.replace(
+                          'super.onCreate(savedInstanceState)',
+                          'registerPlugin(NativeVideoExportPlugin::class.java)\n        super.onCreate(savedInstanceState)',
+                          1
+                      )
+              main.write_text(text)
+
+          if 'registerPlugin(NativeVideoExportPlugin' not in main.read_text():
+              raise SystemExit("Native streaming plugin could not be registered in MainActivity.")
+          print(f"Installed {plugin} and registered it in {main}.")
+          PY
 
       - name: Build Capacitor APK
         if: steps.project.outputs.kind == 'web'
