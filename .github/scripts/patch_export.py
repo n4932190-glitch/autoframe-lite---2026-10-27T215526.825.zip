@@ -268,7 +268,7 @@ app = replace_once(app,
     "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';",
     "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';\n"
     "import { Capacitor } from '@capacitor/core';\n"
-    "import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';",
+    "import { Filesystem, Directory } from '@capacitor/filesystem';",
     "App Capacitor imports")
 app = replace_once(app,
     "  const [errorMessage, setErrorMessage] = useState<string | null>(null);",
@@ -311,7 +311,6 @@ save_handler = """
                 path: filePath,
                 data: chunkBase64,
                 directory: Directory.Documents,
-                encoding: Encoding.BASE64,
                 recursive: true,
               });
             } else {
@@ -319,7 +318,6 @@ save_handler = """
                 path: filePath,
                 data: chunkBase64,
                 directory: Directory.Documents,
-                encoding: Encoding.BASE64,
               });
             }
             offset = end;
