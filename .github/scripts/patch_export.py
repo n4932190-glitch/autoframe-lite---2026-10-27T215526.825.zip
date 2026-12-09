@@ -305,8 +305,8 @@ renderer_path.write_text(source)
 app_path = Path("src/App.tsx")
 app = app_path.read_text()
 app = replace_once(app,
-    "  getVideoDimensions,\\n} from './utils/videoRenderer';",
-    "  getVideoDimensions,\\n  saveExportBlobToDevice,\\n} from './utils/videoRenderer';",
+    "  getVideoDimensions,\n} from './utils/videoRenderer';",
+    "  getVideoDimensions,\n  saveExportBlobToDevice,\n} from './utils/videoRenderer';",
     "App native save helper import")
 app = replace_once(app,
     "  const [errorMessage, setErrorMessage] = useState<string | null>(null);",
@@ -359,6 +359,7 @@ save_handler = """
     lastAutoSavedBlobRef.current = blob;
     void autoSaveHandlerRef.current?.();
   }, [exportResult, isSavingVideo]);
+"""
 
 app = replace_once(app, "  // Video generation handler", save_handler + "  // Video generation handler", "App auto-save handler")
 
