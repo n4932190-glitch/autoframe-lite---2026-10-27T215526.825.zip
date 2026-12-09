@@ -31,6 +31,46 @@ function encodeMp4ChunkToBase64(bytes: Uint8Array): string {
   }
   return btoa(binary);
 }
+
+export async function saveExportBlobToDevice(
+  blob: Blob,
+  filename: string,
+  onProgress?: (percentage: number) => void
+): Promise<{ uri: string; fileSize: number; isNative: boolean }> {
+  if (Capacitor.getPlatform() === 'android') {
+    await NativeVideoExport.start({ filename });
+    try {
+      let offset = 0;
+      const chunkSize = 512 * 1024;
+      while (offset < blob.size) {
+        const end = Math.min(offset + chunkSize, blob.size);
+        const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+        await NativeVideoExport.write({
+          position: offset,
+          data: encodeMp4ChunkToBase64(bytes),
+        });
+        offset = end;
+        onProgress?.(Math.round((offset / Math.max(1, blob.size)) * 100));
+      }
+      const saved = await NativeVideoExport.finish();
+      return { uri: saved.uri, fileSize: saved.fileSize, isNative: true };
+    } catch (error) {
+      try { await NativeVideoExport.abort(); } catch {}
+      throw error;
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return { uri: '', fileSize: blob.size, isNative: false };
+}
 """
 source = replace_once(source, "\n}\n\n/**\n * Loads an image from a URL or Blob",
     "\n}\n" + bridge + "\n/**\n * Loads an image from a URL or Blob", "Native bridge declaration")
@@ -265,11 +305,9 @@ renderer_path.write_text(source)
 app_path = Path("src/App.tsx")
 app = app_path.read_text()
 app = replace_once(app,
-    "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';",
-    "import React, { useState, useId, useRef, useEffect, useMemo } from 'react';\n"
-    "import { Capacitor } from '@capacitor/core';\n"
-    "import { Filesystem, Directory } from '@capacitor/filesystem';",
-    "App Capacitor imports")
+    "  getVideoDimensions,\\n} from './utils/videoRenderer';",
+    "  getVideoDimensions,\\n  saveExportBlobToDevice,\\n} from './utils/videoRenderer';",
+    "App native save helper import")
 app = replace_once(app,
     "  const [errorMessage, setErrorMessage] = useState<string | null>(null);",
     "  const [errorMessage, setErrorMessage] = useState<string | null>(null);\n"
@@ -278,7 +316,7 @@ app = replace_once(app,
     "App save status state")
 
 save_handler = """
-  // Native MediaStore exports are already saved; this is the chunked fallback path.
+  // Streamed WebCodecs exports are already saved; this handles fallback Blob output.
   const handleSaveVideo = async () => {
     if (!exportResult || isSavingVideo || exportResult.savedToDevice) return;
     setIsSavingVideo(true);
@@ -293,54 +331,12 @@ save_handler = """
       if (!(videoBlob instanceof Blob) || videoBlob.size <= 0) {
         throw new Error('The exported video is empty or unavailable.');
       }
-      if (Capacitor.isNativePlatform()) {
-        const filePath = 'AutoFrameLite/' + safeName;
-        const chunkSize = 768 * 1024;
-        let offset = 0;
-        try {
-          while (offset < videoBlob.size) {
-            const end = Math.min(offset + chunkSize, videoBlob.size);
-            const bytes = new Uint8Array(await videoBlob.slice(offset, end).arrayBuffer());
-            let binary = '';
-            for (let i = 0; i < bytes.length; i += 0x8000) {
-              binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
-            }
-            const chunkBase64 = btoa(binary);
-            if (offset === 0) {
-              await Filesystem.writeFile({
-                path: filePath,
-                data: chunkBase64,
-                directory: Directory.Documents,
-                recursive: true,
-              });
-            } else {
-              await Filesystem.appendFile({
-                path: filePath,
-                data: chunkBase64,
-                directory: Directory.Documents,
-              });
-            }
-            offset = end;
-            setSaveMessage('Saving fallback copy to Documents… ' + Math.round((offset / videoBlob.size) * 100) + '%');
-          }
-        } catch (error) {
-          try { await Filesystem.deleteFile({ path: filePath, directory: Directory.Documents }); } catch {}
-          throw error;
-        }
-        await Filesystem.getUri({ path: filePath, directory: Directory.Documents });
-        setSaveMessage('Video saved to Documents/AutoFrameLite.');
-      } else {
-        const url = URL.createObjectURL(videoBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = safeName;
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-        setSaveMessage('Download started. Check your Downloads folder.');
-      }
+      const saved = await saveExportBlobToDevice(videoBlob, safeName, (percentage) => {
+        setSaveMessage('Saving video to device… ' + percentage + '%');
+      });
+      setSaveMessage(saved.isNative
+        ? 'Video saved to Movies/AutoFrameLite.'
+        : 'Download started. Check your Downloads folder.');
     } catch (error: any) {
       const detail = error?.message || 'Unknown error';
       setSaveMessage('Automatic save failed: ' + detail);
@@ -364,7 +360,6 @@ save_handler = """
     void autoSaveHandlerRef.current?.();
   }, [exportResult, isSavingVideo]);
 
-"""
 app = replace_once(app, "  // Video generation handler", save_handler + "  // Video generation handler", "App auto-save handler")
 
 app = replace_once(app,
